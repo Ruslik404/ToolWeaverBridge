@@ -1,0 +1,167 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8">
+  <title>ToolWeaverBridge — Панель управления</title>
+  <style>
+    :root {
+      --bg: #11111b; --surface: #1e1e2e; --border: #313244;
+      --text: #cdd6f4; --sub: #a6adc8; --accent: #89b4fa;
+      --green: #a6e3a1; --yellow: #f9e2af; --red: #f38ba8;
+    }
+    * { box-sizing: border-box; font-family: 'JetBrains Mono', monospace; }
+    body { background: var(--bg); color: var(--text); margin: 0; padding: 24px; max-width: 1000px; margin-inline: auto; }
+    h1 { font-size: 20px; color: var(--accent); margin-bottom: 20px; display: flex; justify-content: space-between; align-items: center; }
+    .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 20px; }
+    .card { background: var(--surface); border: 1px solid var(--border); border-radius: 10px; padding: 18px; }
+    .card h2 { font-size: 14px; text-transform: uppercase; color: var(--sub); margin-top: 0; border-bottom: 1px solid var(--border); padding-bottom: 8px; }
+    label { display: block; font-size: 13px; margin: 12px 0 6px; color: var(--sub); }
+    select, input[type="text"] {
+      width: 100%; background: var(--bg); color: var(--text); border: 1px solid var(--border);
+      padding: 8px 10px; border-radius: 6px; font-size: 13px;
+    }
+    .checkbox-row { display: flex; align-items: center; gap: 10px; margin-top: 14px; cursor: pointer; font-size: 13px; }
+    .tool-item { display: flex; justify-content: space-between; align-items: center; padding: 6px 0; border-bottom: 1px dashed var(--border); font-size: 13px; }
+    .tool-item:last-child { border-bottom: none; }
+    .badge { font-size: 10px; padding: 2px 6px; border-radius: 4px; background: #313244; color: var(--yellow); }
+    button {
+      background: var(--accent); color: var(--bg); border: none; padding: 10px 16px;
+      border-radius: 6px; font-weight: bold; cursor: pointer; font-size: 13px; margin-top: 16px;
+    }
+    button:hover { opacity: 0.9; }
+    button.secondary { background: #313244; color: var(--text); margin-left: 8px; }
+    .logs { margin-top: 20px; background: #0b0b12; border: 1px solid var(--border); border-radius: 8px; padding: 12px; height: 260px; overflow-y: auto; font-size: 12px; }
+    .log-line { margin-bottom: 6px; line-height: 1.4; border-bottom: 1px solid #181825; padding-bottom: 4px; }
+    .lvl-DONE { color: var(--green); }
+    .lvl-CONFIRM { color: var(--yellow); }
+    .lvl-ERROR, .lvl-DENIED { color: var(--red); }
+    .lvl-INFO, .lvl-WARN { color: var(--accent); }
+  </style>
+</head>
+<body>
+  <h1>
+    <span>⚡ ToolWeaverBridge Control Panel</span>
+    <span id="status" style="font-size:12px; color: var(--green);">● Online (localhost:5155)</span>
+  </h1>
+
+  <div class="grid">
+    <div class="card">
+      <h2>Безопасность и окружение</h2>
+
+      <label>Режим подтверждения команд (Zenity)</label>
+      <select id="confirmMode">
+        <option value="Default">По умолчанию (только опасные команды)</option>
+        <option value="AlwaysAsk">Параноик (спрашивать каждый вызов)</option>
+        <option value="NeverAsk">Авто-режим (без всплывающих окон)</option>
+      </select>
+
+      <label>Рабочая директория агента</label>
+      <input type="text" id="workDir" placeholder="/home/user/ToolWeaverBridge/server/Workspace">
+
+      <label class="checkbox-row">
+        <input type="checkbox" id="fullAccess">
+        <span>Разрешить полный доступ к файлам вне рабочей папки</span>
+      </label>
+
+      <div>
+        <button onclick="saveSettings()">Сохранить настройки</button>
+        <button class="secondary" onclick="copyPrompt()">Copy Prompt</button>
+      </div>
+      <div id="saveMsg" style="font-size:12px; color: var(--green); margin-top: 8px;"></div>
+    </div>
+
+    <div class="card">
+      <h2>Активные инструменты</h2>
+      <div id="toolsList">Загрузка...</div>
+    </div>
+  </div>
+
+  <div class="card" style="margin-top: 20px;">
+    <h2>Живой лог событий</h2>
+    <div class="logs" id="logsBox"></div>
+  </div>
+
+  <script>
+    let allToolsState = [];
+
+    async function loadSettings() {
+      const res = await fetch('/api/settings');
+      const data = await res.json();
+      document.getElementById('confirmMode').value = data.confirmationMode;
+      document.getElementById('workDir').value = data.workingDirectory;
+      document.getElementById('fullAccess').checked = data.fullSystemAccess;
+      allToolsState = data.tools;
+
+      const list = document.getElementById('toolsList');
+      list.innerHTML = '';
+      data.tools.forEach(t => {
+        const div = document.createElement('div');
+        div.className = 'tool-item';
+        div.innerHTML = `
+          <label style="margin:0; display:flex; align-items:center; gap:8px; cursor:pointer; color:var(--text);">
+            <input type="checkbox" data-tool="${t.name}" ${t.enabled ? 'checked' : ''}>
+            <b>${t.name}</b>
+          </label>
+          ${t.requiresConfirmation ? '<span class="badge">confirm</span>' : ''}
+        `;
+        list.appendChild(div);
+      });
+    }
+
+    async function saveSettings() {
+      const disabled = [];
+      document.querySelectorAll('#toolsList input[type="checkbox"]').forEach(cb => {
+        if (!cb.checked) disabled.push(cb.getAttribute('data-tool'));
+      });
+
+      await fetch('/api/settings', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          confirmationMode: document.getElementById('confirmMode').value,
+          fullSystemAccess: document.getElementById('fullAccess').checked,
+          workingDirectory: document.getElementById('workDir').value,
+          disabledTools: disabled
+        })
+      });
+
+      const msg = document.getElementById('saveMsg');
+      msg.textContent = '✓ Настройки сохранены и применены!';
+      setTimeout(() => msg.textContent = '', 2500);
+    }
+
+    async function copyPrompt() {
+      const res = await fetch('/prompt');
+      const text = await res.text();
+      await navigator.clipboard.writeText(text);
+      const msg = document.getElementById('saveMsg');
+      msg.textContent = '✓ Актуальный промпт скопирован в буфер!';
+      setTimeout(() => msg.textContent = '', 2500);
+    }
+
+    async function refreshLogs() {
+      try {
+        const res = await fetch('/api/logs');
+        const logs = await res.json();
+        const box = document.getElementById('logsBox');
+        box.innerHTML = logs.map(l => `
+          <div class="log-line">
+            <span style="color:var(--sub)">[${l.time}]</span>
+            <span class="lvl-${l.level}">[${l.level}]</span>
+            <b>${l.tool}</b>: ${escapeHtml(l.message)}
+            ${l.elapsedMs !== null ? `<span style="color:var(--sub)">(${l.elapsedMs} мс)</span>` : ''}
+          </div>
+        `).join('');
+      } catch {}
+    }
+
+    function escapeHtml(str) {
+      return str.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+    }
+
+    loadSettings();
+    refreshLogs();
+    setInterval(refreshLogs, 2000);
+  </script>
+</body>
+</html>

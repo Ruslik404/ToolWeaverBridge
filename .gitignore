@@ -6,3 +6,4 @@ obj/
 *.suo
 server/Workspace/*
 !server/Workspace/.gitkeep
+server/bridge-settings.json

@@ -1,53 +1,37 @@
-using System.Text.Json; 
+using System.Text.Json;
+
 namespace ToolWeaver.Tools;
 
 public class WriteFileTool : ITool
 {
-    // ← НОВОЕ: Опции для игнорирования регистра имён свойств
-    private static readonly JsonSerializerOptions _jsonOptions = new()
-    {
-        PropertyNameCaseInsensitive = true
-    };
+    private static readonly JsonSerializerOptions _jsonOptions = new() { PropertyNameCaseInsensitive = true };
 
     public string Name => "WRITE_FILE";
-    public string Description => "Записывает текст в файл.";
-    public object Parameters => new { filename = "string", content = "string" };
-    public bool RequiresConfirmation => true; 
+    public string Description => "Создаёт или перезаписывает файл (автоматически создаёт нужные папки).";
+    public object Parameters => new { filename = "string", content = "string (или передай через блок <code>...</code> после JSON)" };
+    public bool RequiresConfirmation => true;
 
     public async Task<string> ExecuteAsync(string args)
     {
         try
         {
-            // ← ИЗМЕНЕНО: Передаём опции в десериализатор
             var data = JsonSerializer.Deserialize<WriteFileData>(args, _jsonOptions);
-
             if (data == null || string.IsNullOrWhiteSpace(data.FileName))
                 return "Ошибка: Неверный формат JSON или пустое имя файла.";
 
-            string folder = "Workspace";
-            string path = Path.Combine(folder, data.FileName);
-            
-            if (!File.Exists(path))
-            {
-                // Проверяем, существует ли хотя бы директория
-                string? directory = Path.GetDirectoryName(path);
-                if (directory != null && !Directory.Exists(directory))
-                {
-                    return $"Ошибка: Директория '{directory}' не существует. Сначала создайте её через CREATE_FILE.";
-                }
-            }
+            var check = BridgeConfig.ResolveSafePath(data.FileName);
+            if (!check.Allowed)
+                return $"Ошибка: {check.Error}";
 
-            await File.WriteAllTextAsync(path, data.Content);
+            string? directory = Path.GetDirectoryName(check.ResolvedPath);
+            if (!string.IsNullOrEmpty(directory))
+                Directory.CreateDirectory(directory);
+
+            await File.WriteAllTextAsync(check.ResolvedPath, data.Content);
             return $"Успех: Файл '{data.FileName}' записан.";
         }
-        catch (JsonException) // ← НОВОЕ: ловим ошибки формата отдельно
-        {
-            return $"Ошибка формата: ожидался JSON с полями 'filename' и 'content'.";
-        }
-        catch (Exception ex)
-        {
-            return $"Ошибка: {ex.Message}";
-        }
+        catch (JsonException) { return "Ошибка формата: ожидался JSON с полями 'filename' и 'content'."; }
+        catch (Exception ex) { return $"Ошибка: {ex.Message}"; }
     }
 }
 

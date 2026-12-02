@@ -1,5 +1,4 @@
-using System.Text.Json; // ← УЖЕ ЕСТЬ, ок
-using System.IO;
+using System.Text.Json;
 
 namespace ToolWeaver.Tools;
 
@@ -16,28 +15,19 @@ public class ReadFileTool : ITool
         {
             using var doc = JsonDocument.Parse(args);
             string fileName = doc.RootElement.GetProperty("path").GetString()?.Trim() ?? string.Empty;
-
             if (string.IsNullOrWhiteSpace(fileName))
                 return "Ошибка: Путь к файлу не указан.";
 
-            // Работаем строго внутри папки Workspace
-            string path = Path.Combine("Workspace", fileName);
+            var check = BridgeConfig.ResolveSafePath(fileName);
+            if (!check.Allowed)
+                return $"Ошибка: {check.Error}";
 
-            if (!File.Exists(path))
-            {
-                return $"Ошибка: Файл '{fileName}' не найден в папке Workspace.";
-            }
+            if (!File.Exists(check.ResolvedPath))
+                return $"Ошибка: Файл '{fileName}' не найден.";
 
-            string content = await File.ReadAllTextAsync(path);
-            return content;
+            return await File.ReadAllTextAsync(check.ResolvedPath);
         }
-        catch (JsonException)
-        {
-            return "Ошибка формата: ожидался JSON с полем 'path'.";
-        }
-        catch (Exception ex)
-        {
-            return $"Ошибка: {ex.Message}";
-        }
+        catch (JsonException) { return "Ошибка формата: ожидался JSON с полем 'path'."; }
+        catch (Exception ex) { return $"Ошибка: {ex.Message}"; }
     }
 }

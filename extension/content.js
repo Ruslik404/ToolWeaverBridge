@@ -27,6 +27,20 @@ function isAiGenerating() {
   );
 }
 
+// Автокликер по кнопке Continue / Продолжить, если модель упёрлась в лимит длины ответа
+function autoClickContinueIfPaused() {
+  const buttons = document.querySelectorAll("button, div[role='button']");
+  for (const btn of buttons) {
+    const label = (btn.innerText || btn.textContent || "").trim();
+    if (/^(Continue|Продолжить|Continue generating)$/i.test(label) && btn.offsetParent !== null) {
+      console.log("[ToolWeaver] Обнаружена пауза генерации — нажимаю Continue...");
+      btn.click();
+      return true;
+    }
+  }
+  return false;
+}
+
 function createControlPanel() {
   if (document.getElementById("tw-bridge-panel")) return;
   const panel = document.createElement("div");
@@ -91,6 +105,9 @@ function sendReplyToChat(replyText) {
 
 async function checkAndProcessMessage() {
   if (!isBridgeActive || isWaitingForServer || isAiGenerating()) return;
+
+  // Если генерация остановилась на кнопке Continue — жмём её и ждём продолжения
+  if (autoClickContinueIfPaused()) return;
 
   const messages = getAssistantMessages();
   if (messages.length === 0) return;
