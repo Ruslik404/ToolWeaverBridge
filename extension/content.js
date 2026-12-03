@@ -1,6 +1,11 @@
 let isBridgeActive = false;
 let isWaitingForServer = false;
 let debounceTimer = null;
+const processedSignatures = new Set();
+
+function getMessageSignature(text) {
+  return `${text.length}:${text.slice(0, 80)}:${text.slice(-80)}`;
+}
 
 function getAssistantMessages() {
   const dsBlocks = document.querySelectorAll(".ds-markdown");
@@ -27,13 +32,12 @@ function isAiGenerating() {
   );
 }
 
-// Автокликер по кнопке Continue / Продолжить, если модель упёрлась в лимит длины ответа
 function autoClickContinueIfPaused() {
   const buttons = document.querySelectorAll("button, div[role='button']");
   for (const btn of buttons) {
     const label = (btn.innerText || btn.textContent || "").trim();
     if (/^(Continue|Продолжить|Continue generating)$/i.test(label) && btn.offsetParent !== null) {
-      console.log("[ToolWeaver] Обнаружена пауза генерации — нажимаю Continue...");
+      console.log("[ToolWeaver] Пауза генерации — нажимаю Continue...");
       btn.click();
       return true;
     }
@@ -62,7 +66,11 @@ function createControlPanel() {
     toggleBtn.style.background = isBridgeActive ? "#a6e3a1" : "#f38ba8";
 
     if (isBridgeActive) {
-      getAssistantMessages().forEach(el => el.setAttribute("data-tw-processed", "true"));
+      getAssistantMessages().forEach(el => {
+        el.setAttribute("data-tw-processed", "true");
+        const txt = el.innerText.trim();
+        if (txt) processedSignatures.add(getMessageSignature(txt));
+      });
     }
   };
 
@@ -87,9 +95,26 @@ function createControlPanel() {
   document.body.appendChild(panel);
 }
 
-function sendReplyToChat(replyText) {
+function attachVirtualFile(fileName, fileContent) {
+  const fileInput = document.querySelector("input[type='file']");
+  if (!fileInput) return false;
+
+  const file = new File([fileContent], fileName, { type: "text/plain;charset=utf-8" });
+  const dt = new DataTransfer();
+  dt.items.add(file);
+  fileInput.files = dt.files;
+  fileInput.dispatchEvent(new Event("change", { bubbles: true }));
+  return true;
+}
+
+function sendReplyToChat(replyText, attachmentName = null, attachmentContent = null) {
   const textarea = document.querySelector("textarea");
   if (!textarea) return;
+
+  let attached = false;
+  if (attachmentName && attachmentContent) {
+    attached = attachVirtualFile(attachmentName, attachmentContent);
+  }
 
   textarea.focus();
   const nativeSetter = Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement.prototype, "value").set;
@@ -100,13 +125,12 @@ function sendReplyToChat(replyText) {
     textarea.dispatchEvent(new KeyboardEvent("keydown", {
       key: "Enter", code: "Enter", keyCode: 13, which: 13, bubbles: true
     }));
-  }, 300);
+  }, attached ? 1200 : 300);
 }
 
 async function checkAndProcessMessage() {
   if (!isBridgeActive || isWaitingForServer || isAiGenerating()) return;
 
-  // Если генерация остановилась на кнопке Continue — жмём её и ждём продолжения
   if (autoClickContinueIfPaused()) return;
 
   const messages = getAssistantMessages();
@@ -118,7 +142,14 @@ async function checkAndProcessMessage() {
   const text = lastMessage.innerText.trim();
   if (!text) return;
 
+  const sig = getMessageSignature(text);
+  if (processedSignatures.has(sig)) {
+    lastMessage.setAttribute("data-tw-processed", "true");
+    return;
+  }
+
   lastMessage.setAttribute("data-tw-processed", "true");
+  processedSignatures.add(sig);
   isWaitingForServer = true;
 
   try {
@@ -130,7 +161,7 @@ async function checkAndProcessMessage() {
 
     const data = await response.json();
     if (data.hasToolCall && data.systemReply) {
-      sendReplyToChat(data.systemReply);
+      sendReplyToChat(data.systemReply, data.attachmentName, data.attachmentContent);
     }
   } catch (err) {
     console.error("[ToolWeaver] Ошибка связи с сервером:", err);
