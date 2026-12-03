@@ -65,4 +65,4 @@ public class MyNewTool : ITool
 
 ### ПРАВИЛА РАБОТЫ С GIT В ПРОЕКТАХ
 - Никогда не коммить в ветки `main` или `master`. Перед изменениями создай или переключись на ветку `agent/...` (например, `git checkout -b agent/k6-tests`).
-- Делай коммиты строго от своего имени: `git commit --author="DeepSeek Agent <agent@toolweaver.local>" -m "..."`.
+- Делай коммиты строго от своего имени: `git commit --author="DeepSeek\Qwen Agent <agent@toolweaver.local>" -m "..."`.
