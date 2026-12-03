@@ -68,7 +68,7 @@ function createControlPanel() {
     if (isBridgeActive) {
       getAssistantMessages().forEach(el => {
         el.setAttribute("data-tw-processed", "true");
-        const txt = el.innerText.trim();
+        const txt = extractCleanMessageText(el);
         if (txt) processedSignatures.add(getMessageSignature(txt));
       });
     }
@@ -119,14 +119,28 @@ function sendReplyToChat(replyText, attachmentName = null, attachmentContent = n
   textarea.focus();
   const nativeSetter = Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement.prototype, "value").set;
   nativeSetter.call(textarea, replyText);
+
+  // Диспатчим полный набор событий для React (включая IME для Qwen)
   textarea.dispatchEvent(new Event("input", { bubbles: true }));
+  textarea.dispatchEvent(new Event("change", { bubbles: true }));
+  textarea.dispatchEvent(new CompositionEvent("compositionend", { bubbles: true, data: replyText }));
 
   setTimeout(() => {
+    // 1. Для Qwen: ищем активную кнопку .send-button и кликаем по ней
+    const qwenSendBtn = document.querySelector("button.send-button:not(.disabled)");
+    if (qwenSendBtn) {
+      qwenSendBtn.click();
+      return;
+    }
+
+    // 2. Для DeepSeek: отправляем через Enter
     textarea.dispatchEvent(new KeyboardEvent("keydown", {
       key: "Enter", code: "Enter", keyCode: 13, which: 13, bubbles: true
     }));
-  }, attached ? 1200 : 300);
+  }, attached ? 1200 : 350);
 }
+
+
 
 async function checkAndProcessMessage() {
   if (!isBridgeActive || isWaitingForServer || isAiGenerating()) return;
@@ -139,7 +153,7 @@ async function checkAndProcessMessage() {
   const lastMessage = messages[messages.length - 1];
   if (lastMessage.getAttribute("data-tw-processed") === "true") return;
 
-  const text = lastMessage.innerText.trim();
+  const text = extractCleanMessageText(lastMessage);
   if (!text) return;
 
   const sig = getMessageSignature(text);
@@ -168,6 +182,14 @@ async function checkAndProcessMessage() {
   } finally {
     isWaitingForServer = false;
   }
+}
+
+function extractCleanMessageText(el) {
+  const clone = el.cloneNode(true);
+  clone.querySelectorAll(
+    "[class*='line-number'], [class*='linenumber'], .gutter, button"
+  ).forEach(node => node.remove());
+  return clone.innerText.trim();
 }
 
 const observer = new MutationObserver(() => {

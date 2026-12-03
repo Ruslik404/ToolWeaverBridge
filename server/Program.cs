@@ -36,14 +36,14 @@ Directory.CreateDirectory(logsDir);
 var logFilePath = Path.Combine(logsDir, "bridge.log");
 if (File.Exists(logFilePath))
 {
- try { foreach (var line in File.ReadLines(logFilePath).TakeLast(40)) { try { var e = JsonSerializer.Deserialize<LogEntry>(line); if (e != null) recentLogs.Enqueue(e); } catch { } } } catch { }
+    try { foreach (var line in File.ReadLines(logFilePath).TakeLast(40)) { try { var e = JsonSerializer.Deserialize<LogEntry>(line); if (e != null) recentLogs.Enqueue(e); } catch { } } } catch { }
 }
 
 void AddLog(string level, string toolName, string message, long? elapsedMs = null)
 {
     var entry0 = new LogEntry(DateTime.Now.ToString("HH:mm:ss"), level, toolName, message, elapsedMs); recentLogs.Enqueue(entry0);
     while (recentLogs.Count > 40) recentLogs.TryDequeue(out _);
- try { File.AppendAllText(logFilePath, JsonSerializer.Serialize(entry0) + Environment.NewLine); } catch { }
+    try { File.AppendAllText(logFilePath, JsonSerializer.Serialize(entry0) + Environment.NewLine); } catch { }
 }
 
 Console.ForegroundColor = ConsoleColor.Green;
@@ -78,10 +78,10 @@ app.MapGet("/prompt", () =>
 
     // Автоподстановка последней записи из папки diary/
     string lessonsNote = string.Empty;
- string lessonsPath = Path.Combine(settings.WorkingDirectory, "lessons.md");
- if (File.Exists(lessonsPath)) { try { string lc = File.ReadAllText(lessonsPath); if (!string.IsNullOrWhiteSpace(lc)) lessonsNote = Environment.NewLine + Environment.NewLine + "### LESSONS (lessons.md)" + Environment.NewLine + lc; } catch { } }
+    string lessonsPath = Path.Combine(settings.WorkingDirectory, "lessons.md");
+    if (File.Exists(lessonsPath)) { try { string lc = File.ReadAllText(lessonsPath); if (!string.IsNullOrWhiteSpace(lc)) lessonsNote = Environment.NewLine + Environment.NewLine + "### LESSONS (lessons.md)" + Environment.NewLine + lc; } catch { } }
 
- string diaryNote = string.Empty;
+    string diaryNote = string.Empty;
     string diaryDir = Path.Combine(settings.WorkingDirectory, "diary");
     if (Directory.Exists(diaryDir))
     {
@@ -197,7 +197,7 @@ app.MapPost("/execute", async (ExecuteRequest req) =>
     var sw = Stopwatch.StartNew();
     string result = await tool.ExecuteAsync(args);
     sw.Stop();
- if (result.Length > 2500) { string attName = "result_" + DateTime.Now.ToString("yyyyMMdd_HHmmss") + ".txt"; AddLog("DONE", tool.Name, args + " -> (длинный вывод прикреплён)", sw.ElapsedMilliseconds); return Results.Ok(new ExecuteResponse(true, "System result: вывод длинный (" + result.Length + " символов), прикреплён файлом " + attName, attName, result)); }
+    if (result.Length > 2500) { string attName = "result_" + DateTime.Now.ToString("yyyyMMdd_HHmmss") + ".txt"; AddLog("DONE", tool.Name, args + " -> (длинный вывод прикреплён)", sw.ElapsedMilliseconds); return Results.Ok(new ExecuteResponse(true, "System result: вывод длинный (" + result.Length + " символов), прикреплён файлом " + attName, attName, result)); }
 
     AddLog("DONE", tool.Name, $"{args} -> {result}", sw.ElapsedMilliseconds);
     return Results.Ok(new ExecuteResponse(true, $"System result: {result}"));
@@ -250,13 +250,26 @@ static ParsedToolCall TryParseToolCall(string text)
     const string closeTag = "[[/CODE]]";
 
     int codeStart = text.IndexOf(openTag, StringComparison.OrdinalIgnoreCase);
- if (codeStart != -1) { int jsonEndPos = text.LastIndexOf('}', codeStart); if (jsonEndPos == -1) codeStart = -1; }
+    if (codeStart != -1) { int jsonEndPos = text.LastIndexOf('}', codeStart); if (jsonEndPos == -1) codeStart = -1; }
     int codeEnd = text.LastIndexOf(closeTag, StringComparison.OrdinalIgnoreCase);
     if (codeStart != -1 && codeEnd > codeStart)
     {
         extractedCode = text.Substring(codeStart + openTag.Length, codeEnd - (codeStart + openTag.Length)).Trim('\r', '\n');
+
+        // Убираем обёртку ```csharp ... ``` внутри [[CODE]], если модель её добавила
+        if (extractedCode.StartsWith("```"))
+        {
+            int firstNewLine = extractedCode.IndexOf('\n');
+            if (firstNewLine != -1) extractedCode = extractedCode.Substring(firstNewLine + 1);
+        }
+        if (extractedCode.EndsWith("```"))
+        {
+            extractedCode = extractedCode.Substring(0, extractedCode.Length - 3).TrimEnd('\r', '\n');
+        }
+
         text = text.Substring(0, codeStart).Trim();
     }
+
 
     // 2. Ищем все сбалансированные JSON-объекты {...} с учётом строк и экранирования
     foreach (string rawJson in ExtractBalancedJsonObjects(text))
