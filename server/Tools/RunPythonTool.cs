@@ -1,16 +1,18 @@
-using System;
 using System.Diagnostics;
-using System.IO;
-using System.Text.Json;
-using System.Threading.Tasks;
 using System.Text.Encodings.Web;
+using System.Text.Json;
 
 namespace ToolWeaver.Tools;
 
 public class RunPythonTool : ITool
 {
+    private static readonly JsonSerializerOptions _jsonOptions = new()
+    {
+        Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping
+    };
+
     public string Name => "RUN_PYTHON";
-    public string Description => "Выполняет переданный Python-код, создавая временный файл, запуская его и возвращая stdout/stderr.";
+    public string Description => "Выполняет переданный Python-код в рабочей директории и возвращает stdout/stderr.";
     public object Parameters => new { code = "string", timeout = 30 };
     public bool RequiresConfirmation => true;
 
@@ -19,8 +21,11 @@ public class RunPythonTool : ITool
         try
         {
             using var doc = JsonDocument.Parse(args);
-            string code = doc.RootElement.GetProperty("code").GetString();
+            string code = doc.RootElement.GetProperty("code").GetString() ?? string.Empty;
             int timeout = doc.RootElement.TryGetProperty("timeout", out var t) ? t.GetInt32() : 30;
+
+            string workDir = BridgeConfig.Current.WorkingDirectory;
+            Directory.CreateDirectory(workDir);
 
             string tempFile = Path.Combine(Path.GetTempPath(), $"tw_py_{Guid.NewGuid():N}.py");
             await File.WriteAllTextAsync(tempFile, code);
@@ -28,7 +33,8 @@ public class RunPythonTool : ITool
             var psi = new ProcessStartInfo
             {
                 FileName = "python3",
-                Arguments = tempFile,
+                WorkingDirectory = workDir,
+                ArgumentList = { tempFile },
                 RedirectStandardOutput = true,
                 RedirectStandardError = true,
                 UseShellExecute = false,
@@ -36,13 +42,20 @@ public class RunPythonTool : ITool
             };
 
             using var process = Process.Start(psi);
+            if (process == null)
+            {
+                if (File.Exists(tempFile)) File.Delete(tempFile);
+                return JsonSerializer.Serialize(new { error = "Не удалось запустить python3" }, _jsonOptions);
+            }
+
             var timeoutTask = Task.Delay(TimeSpan.FromSeconds(timeout));
             var exitTask = process.WaitForExitAsync();
 
             if (await Task.WhenAny(exitTask, timeoutTask) == timeoutTask)
             {
                 process.Kill();
-                return JsonSerializer.Serialize(new { error = "Timeout" });
+                if (File.Exists(tempFile)) File.Delete(tempFile);
+                return JsonSerializer.Serialize(new { error = "Timeout" }, _jsonOptions);
             }
 
             string stdout = await process.StandardOutput.ReadToEndAsync();
@@ -52,11 +65,12 @@ public class RunPythonTool : ITool
 
             return JsonSerializer.Serialize(
                 new { stdout = stdout.Trim(), stderr = stderr.Trim(), exitCode = process.ExitCode },
-                new JsonSerializerOptions { Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping });
+                _jsonOptions
+            );
         }
         catch (Exception ex)
         {
-            return JsonSerializer.Serialize(new { error = ex.Message });
+            return JsonSerializer.Serialize(new { error = ex.Message }, _jsonOptions);
         }
     }
 }
