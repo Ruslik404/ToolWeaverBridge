@@ -3,19 +3,20 @@ using System.Diagnostics;
 using System.IO;
 using System.Text.Json;
 using System.Threading.Tasks;
+using System.Text.Encodings.Web;
 
 namespace ToolWeaver.Tools;
 
-public class RunPythonTool : ITool 
+public class RunPythonTool : ITool
 {
     public string Name => "RUN_PYTHON";
     public string Description => "Выполняет переданный Python-код, создавая временный файл, запуская его и возвращая stdout/stderr.";
     public object Parameters => new { code = "string", timeout = 30 };
     public bool RequiresConfirmation => true;
 
-    public async Task<string> ExecuteAsync(string args) 
+    public async Task<string> ExecuteAsync(string args)
     {
-        try 
+        try
         {
             using var doc = JsonDocument.Parse(args);
             string code = doc.RootElement.GetProperty("code").GetString();
@@ -37,7 +38,7 @@ public class RunPythonTool : ITool
             using var process = Process.Start(psi);
             var timeoutTask = Task.Delay(TimeSpan.FromSeconds(timeout));
             var exitTask = process.WaitForExitAsync();
-            
+
             if (await Task.WhenAny(exitTask, timeoutTask) == timeoutTask)
             {
                 process.Kill();
@@ -49,7 +50,9 @@ public class RunPythonTool : ITool
 
             if (File.Exists(tempFile)) File.Delete(tempFile);
 
-            return JsonSerializer.Serialize(new { stdout = stdout.Trim(), stderr = stderr.Trim(), exitCode = process.ExitCode });
+            return JsonSerializer.Serialize(
+                new { stdout = stdout.Trim(), stderr = stderr.Trim(), exitCode = process.ExitCode },
+                new JsonSerializerOptions { Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping });
         }
         catch (Exception ex)
         {
