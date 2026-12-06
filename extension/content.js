@@ -9,10 +9,10 @@ function getMessageSignature(text) {
 
 function getAssistantMessages() {
   const dsBlocks = document.querySelectorAll(".ds-markdown");
-  if (dsBlocks.length > 0) return dsBlocks;
+  if (dsBlocks.length > 0) return Array.from(dsBlocks);
 
   const mdBlocks = document.querySelectorAll(".qwen-markdown, .response-message-content, .markdown-body");
-  if (mdBlocks.length > 0) return mdBlocks;
+  if (mdBlocks.length > 0) return Array.from(mdBlocks);
 
   const textNodes = document.querySelectorAll(".qwen-markdown-text-node");
   if (textNodes.length > 0) {
@@ -120,16 +120,14 @@ function sendReplyToChat(replyText, attachmentName = null, attachmentContent = n
   const nativeSetter = Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement.prototype, "value").set;
   nativeSetter.call(textarea, replyText);
 
-  // Диспатчим полный набор событий для React (включая IME для Qwen)
   textarea.dispatchEvent(new Event("input", { bubbles: true }));
   textarea.dispatchEvent(new Event("change", { bubbles: true }));
-
   textarea.dispatchEvent(new CompositionEvent("compositionend", { bubbles: true, data: replyText }));
-  const humanDelay = (attached ? 2000 : 3000) + Math.floor(Math.random() * 2000);
+
+  const humanDelay = (attached ? 2000 : 2500) + Math.floor(Math.random() * 1500);
   setTimeout(() => {
     const qwenSendBtn = document.querySelector("button.send-button:not(.disabled)");
 
-    // DeepSeek: Enter (приоритет)
     if (textarea && textarea.value && textarea.value.trim()) {
       textarea.dispatchEvent(new KeyboardEvent("keydown", {
         key: "Enter", code: "Enter", keyCode: 13, which: 13,
@@ -137,18 +135,20 @@ function sendReplyToChat(replyText, attachmentName = null, attachmentContent = n
       }));
     }
 
-    // Qwen: клик (fallback), но только если это точно Qwen-кнопка
     if (qwenSendBtn && !document.querySelector(".ds-markdown")) {
       qwenSendBtn.click();
     }
   }, humanDelay);
 }
 
-
+function hasIncompleteCodeBlock(text) {
+  const openCount = (text.match(/\[\[CODE\]\]/gi) || []).length;
+  const closeCount = (text.match(/\[\[\/CODE\]\]/gi) || []).length;
+  return openCount > closeCount;
+}
 
 async function checkAndProcessMessage() {
   if (!isBridgeActive || isWaitingForServer || isAiGenerating()) return;
-
   if (autoClickContinueIfPaused()) return;
 
   const messages = getAssistantMessages();
@@ -157,16 +157,37 @@ async function checkAndProcessMessage() {
   const lastMessage = messages[messages.length - 1];
   if (lastMessage.getAttribute("data-tw-processed") === "true") return;
 
-  const text = extractCleanMessageText(lastMessage);
+  let targetContainer = lastMessage;
+  const parentTurn = lastMessage.closest("[class*='message'], [class*='assistant'], [class*='response']");
+  if (parentTurn) {
+    const turnBlocks = Array.from(parentTurn.querySelectorAll(".ds-markdown, .qwen-markdown, .response-message-content, .markdown-body"));
+    if (turnBlocks.length > 1) {
+      targetContainer = parentTurn;
+    }
+  }
+
+  const text = extractCleanMessageText(targetContainer);
   if (!text) return;
 
-  const sig = getMessageSignature(text);
-  if (processedSignatures.has(sig)) {
-    lastMessage.setAttribute("data-tw-processed", "true");
+  if (hasIncompleteCodeBlock(text)) {
+    scheduleCheck(800);
     return;
   }
 
-  lastMessage.setAttribute("data-tw-processed", "true");
+  await new Promise(r => setTimeout(r, 450));
+  if (isAiGenerating()) return;
+
+  const stableText = extractCleanMessageText(targetContainer);
+  if (stableText !== text) {
+    scheduleCheck(600);
+    return;
+  }
+
+  const sig = getMessageSignature(stableText);
+  if (processedSignatures.has(sig)) {
+    return;
+  }
+
   processedSignatures.add(sig);
   isWaitingForServer = true;
 
@@ -174,11 +195,12 @@ async function checkAndProcessMessage() {
     const response = await fetch("http://localhost:5155/execute", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ aiResponse: text })
+      body: JSON.stringify({ aiResponse: stableText })
     });
 
     const data = await response.json();
     if (data.hasToolCall && data.systemReply) {
+      lastMessage.setAttribute("data-tw-processed", "true");
       sendReplyToChat(data.systemReply, data.attachmentName, data.attachmentContent);
     }
   } catch (err) {
@@ -191,15 +213,26 @@ async function checkAndProcessMessage() {
 function extractCleanMessageText(el) {
   const clone = el.cloneNode(true);
   clone.querySelectorAll(
-    "[class*='line-number'], [class*='linenumber'], .gutter, button"
+    "[class*='line-number'], [class*='linenumber'], .gutter, button, [class*='copy'], [class*='header']"
   ).forEach(node => node.remove());
-  return clone.innerText.trim();
+
+  const sandbox = document.createElement("div");
+  sandbox.style.cssText = "position:fixed; left:-99999px; top:0; white-space:pre-wrap;";
+  sandbox.appendChild(clone);
+  document.body.appendChild(sandbox);
+  const result = sandbox.innerText.trim();
+  document.body.removeChild(sandbox);
+  return result;
+}
+
+function scheduleCheck(delay = 1000) {
+  clearTimeout(debounceTimer);
+  debounceTimer = setTimeout(checkAndProcessMessage, delay);
 }
 
 const observer = new MutationObserver(() => {
   if (!isBridgeActive) return;
-  clearTimeout(debounceTimer);
-  debounceTimer = setTimeout(checkAndProcessMessage, 1200);
+  scheduleCheck(1000);
 });
 
 observer.observe(document.body, { childList: true, subtree: true, characterData: true });
