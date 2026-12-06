@@ -2,8 +2,10 @@ using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Reflection;
 using System.Text;
-using System.Text.Json;
 using System.Text.Encodings.Web;
+using System.Text.Json;
+using System.Text.Json.Nodes;
+using System.Text.RegularExpressions;
 using ToolWeaver;
 using ToolWeaver.Tools;
 
@@ -34,23 +36,49 @@ var recentLogs = new ConcurrentQueue<LogEntry>();
 var logsDir = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "logs");
 Directory.CreateDirectory(logsDir);
 var logFilePath = Path.Combine(logsDir, "bridge.log");
+
 if (File.Exists(logFilePath))
 {
-    try { foreach (var line in File.ReadLines(logFilePath).TakeLast(40)) { try { var e = JsonSerializer.Deserialize<LogEntry>(line); if (e != null) recentLogs.Enqueue(e); } catch { } } } catch { }
+    try
+    {
+        foreach (var line in File.ReadLines(logFilePath).TakeLast(40))
+        {
+            try
+            {
+                var e = JsonSerializer.Deserialize<LogEntry>(line);
+                if (e != null) recentLogs.Enqueue(e);
+            }
+            catch { }
+        }
+    }
+    catch { }
 }
 
 void AddLog(string level, string toolName, string message, long? elapsedMs = null)
 {
-    var entry0 = new LogEntry(DateTime.Now.ToString("HH:mm:ss"), level, toolName, message, elapsedMs); recentLogs.Enqueue(entry0);
+    var entry = new LogEntry(DateTime.Now.ToString("HH:mm:ss"), level, toolName, message, elapsedMs);
+    recentLogs.Enqueue(entry);
     while (recentLogs.Count > 40) recentLogs.TryDequeue(out _);
-    try { File.AppendAllText(logFilePath, JsonSerializer.Serialize(entry0) + Environment.NewLine); } catch { }
+    try { File.AppendAllText(logFilePath, JsonSerializer.Serialize(entry) + Environment.NewLine); } catch { }
 }
 
 Console.ForegroundColor = ConsoleColor.Green;
-Console.WriteLine($"[ToolWeaverBridge] Загружено инструментов (patched): {allTools.Count}");
+Console.WriteLine($"[ToolWeaverBridge] Загружено инструментов: {allTools.Count}");
 Console.ResetColor();
 
-// 2. Динамическая генерация системного промпта (учитывает включённые инструменты и рабочую папку)
+var relaxedJsonOptions = new JsonSerializerOptions
+{
+    WriteIndented = true,
+    Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping
+};
+
+var compactJsonOptions = new JsonSerializerOptions
+{
+    WriteIndented = false,
+    Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping
+};
+
+// 2. Динамическая генерация системного промпта
 app.MapGet("/prompt", () =>
 {
     var settings = BridgeConfig.Current;
@@ -62,11 +90,7 @@ app.MapGet("/prompt", () =>
         description = t.Description,
         parameters = t.Parameters
     });
-    string toolsJson = JsonSerializer.Serialize(toolsForAi, new JsonSerializerOptions
-    {
-        WriteIndented = true,
-        Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping
-    });
+    string toolsJson = JsonSerializer.Serialize(toolsForAi, relaxedJsonOptions);
 
     string promptPath = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "Prompts", "default.md");
     string basePrompt = File.Exists(promptPath) ? File.ReadAllText(promptPath) : "Ты ИИ-агент.";
@@ -76,10 +100,18 @@ app.MapGet("/prompt", () =>
         ? $"\n\n### КОНТЕКСТ СРЕДЫ\nТекущая дата: {DateTime.Now:yyyy-MM-dd}. Рабочая папка: `{settings.WorkingDirectory}`. Разрешён полный доступ к файловой системе."
         : $"\n\n### КОНТЕКСТ СРЕДЫ\nТекущая дата: {DateTime.Now:yyyy-MM-dd}. Рабочая папка: `{settings.WorkingDirectory}` (передавай относительные пути внутри неё без префикса Workspace/).";
 
-    // Автоподстановка последней записи из папки diary/
     string lessonsNote = string.Empty;
     string lessonsPath = Path.Combine(settings.WorkingDirectory, "lessons.md");
-    if (File.Exists(lessonsPath)) { try { string lc = File.ReadAllText(lessonsPath); if (!string.IsNullOrWhiteSpace(lc)) lessonsNote = Environment.NewLine + Environment.NewLine + "### LESSONS (lessons.md)" + Environment.NewLine + lc; } catch { } }
+    if (File.Exists(lessonsPath))
+    {
+        try
+        {
+            string lc = File.ReadAllText(lessonsPath);
+            if (!string.IsNullOrWhiteSpace(lc))
+                lessonsNote = "\n\n### LESSONS (lessons.md)\n" + lc;
+        }
+        catch { }
+    }
 
     string diaryNote = string.Empty;
     string diaryDir = Path.Combine(settings.WorkingDirectory, "diary");
@@ -93,7 +125,6 @@ app.MapGet("/prompt", () =>
         if (latestDiary != null)
         {
             string content = File.ReadAllText(latestDiary.FullName);
-            // Ограничиваем объём до 3000 символов, чтобы не перегружать стартовый промпт
             if (content.Length > 3000)
                 content = content.Substring(content.Length - 3000);
 
@@ -103,7 +134,6 @@ app.MapGet("/prompt", () =>
 
     return Results.Text(fullPrompt + accessNote + lessonsNote + diaryNote, "text/plain; charset=utf-8");
 });
-
 
 // 3. API для веб-панели управления
 app.MapGet("/api/settings", () =>
@@ -148,14 +178,14 @@ app.MapGet("/api/logs", () => Results.Ok(recentLogs.Reverse().ToList()));
 // 4. Выполнение инструментов
 app.MapPost("/execute", async (ExecuteRequest req) =>
 {
-    var parsed = TryParseToolCall(req.AiResponse);
+    var parsed = ToolCallParser.Parse(req.AiResponse, compactJsonOptions);
 
     if (!parsed.Success)
     {
-        if (req.AiResponse.Contains("\"tool\""))
+        if (parsed.LooksLikeToolCall)
         {
-            AddLog("ERROR", "PARSER", "Неверный формат JSON от ИИ.");
-            return Results.Ok(new ExecuteResponse(true, "System result: [Ошибка] Неверный формат JSON."));
+            AddLog("ERROR", "PARSER", $"Ошибка разбора вызова: {parsed.ErrorReason}");
+            return Results.Ok(new ExecuteResponse(true, $"System result: [Ошибка парсера] {parsed.ErrorReason}"));
         }
         return Results.Ok(new ExecuteResponse(false, null));
     }
@@ -174,7 +204,7 @@ app.MapPost("/execute", async (ExecuteRequest req) =>
         return Results.Ok(new ExecuteResponse(true, $"System result: Инструмент '{tool.Name}' отключён пользователем в настройках."));
     }
 
-    string args = parsed.ArgsJson ?? string.Empty;
+    string args = parsed.ArgsJson ?? "{}";
 
     bool needConfirm = settings.ConfirmationMode switch
     {
@@ -197,7 +227,13 @@ app.MapPost("/execute", async (ExecuteRequest req) =>
     var sw = Stopwatch.StartNew();
     string result = await tool.ExecuteAsync(args);
     sw.Stop();
-    if (result.Length > 2500) { string attName = "result_" + DateTime.Now.ToString("yyyyMMdd_HHmmss") + ".txt"; AddLog("DONE", tool.Name, args + " -> (длинный вывод прикреплён)", sw.ElapsedMilliseconds); return Results.Ok(new ExecuteResponse(true, "System result: вывод длинный (" + result.Length + " символов), прикреплён файлом " + attName, attName, result)); }
+
+    if (result.Length > 2500)
+    {
+        string attName = "result_" + DateTime.Now.ToString("yyyyMMdd_HHmmss") + ".txt";
+        AddLog("DONE", tool.Name, args + " -> (длинный вывод прикреплён)", sw.ElapsedMilliseconds);
+        return Results.Ok(new ExecuteResponse(true, $"System result: вывод длинный ({result.Length} символов), прикреплён файлом {attName}", attName, result));
+    }
 
     AddLog("DONE", tool.Name, $"{args} -> {result}", sw.ElapsedMilliseconds);
     return Results.Ok(new ExecuteResponse(true, $"System result: {result}"));
@@ -242,148 +278,306 @@ static async Task<bool> AskUserConfirmationAsync(string toolName, string args)
     return false;
 }
 
-static ParsedToolCall TryParseToolCall(string text)
+static class ToolCallParser
 {
-    var dsmlMatch = System.Text.RegularExpressions.Regex.Match(
-        text,
-        @"invoke\s+name=""([^""]+)"".*?parameter\s+name=""args""[^>]*>(\{.*?\})<",
-        System.Text.RegularExpressions.RegexOptions.Singleline
-    );
-    if (dsmlMatch.Success)
+    private const string OpenCodeTag = "[[CODE]]";
+    private const string CloseCodeTag = "[[/CODE]]";
+    private static readonly string TripleBacktick = new string('`', 3);
+
+    public static ParsedToolCall Parse(string rawText, JsonSerializerOptions jsonOptions)
     {
+        if (string.IsNullOrWhiteSpace(rawText))
+            return new ParsedToolCall { Success = false };
+
+        // Нормализуем только CRLF -> LF, сохраняя все внутренние переносы и пустые строки
+        string text = rawText.Replace("\r\n", "\n");
+
+        // 1. Попытка разбора внутреннего DSML-формата DeepSeek (<｜DSML｜invoke ...>)
+        var dsmlResult = TryParseDsml(text, jsonOptions);
+        if (dsmlResult != null)
+            return dsmlResult;
+
+        // 2. Извлекаем блок [[CODE]]...[[/CODE]] до парсинга JSON
+        string? extractedCode = ExtractCodeBlock(text, out string textWithoutCode, out bool hasUnclosedCode);
+
+        if (hasUnclosedCode)
+        {
+            return new ParsedToolCall
+            {
+                Success = false,
+                LooksLikeToolCall = true,
+                ErrorReason = "Обнаружен открывающий тег [[CODE]], но отсутствует закрывающий [[/CODE]]. Повтори вызов целиком."
+            };
+        }
+
+        // 3. Ищем сбалансированный JSON с полем "tool"
+        foreach (var rawJson in ExtractBalancedJsonObjects(textWithoutCode))
+        {
+            if (TryBuildFromJson(rawJson, extractedCode, jsonOptions, out var parsed))
+                return parsed;
+
+            string repairedJson = EscapeRawNewlinesInJsonStrings(rawJson);
+            if (repairedJson != rawJson && TryBuildFromJson(repairedJson, extractedCode, jsonOptions, out parsed))
+                return parsed;
+        }
+
+        bool looksLikeTool = text.Contains("\"tool\"", StringComparison.OrdinalIgnoreCase) ||
+                             text.Contains("DSML", StringComparison.OrdinalIgnoreCase);
+
         return new ParsedToolCall
         {
-            ToolName = dsmlMatch.Groups[1].Value,
-            ArgsJson = dsmlMatch.Groups[2].Value,
+            Success = false,
+            LooksLikeToolCall = looksLikeTool,
+            ErrorReason = looksLikeTool ? "Не удалось распарсить JSON-объект вызова инструмента. Проверь кавычки и скобки." : null
+        };
+    }
+
+    private static string? ExtractCodeBlock(string text, out string textWithoutCode, out bool hasUnclosedCode)
+    {
+        hasUnclosedCode = false;
+        textWithoutCode = text;
+
+        int startIdx = text.IndexOf(OpenCodeTag, StringComparison.OrdinalIgnoreCase);
+        if (startIdx == -1)
+            return null;
+
+        int contentStart = startIdx + OpenCodeTag.Length;
+        int endIdx = text.IndexOf(CloseCodeTag, contentStart, StringComparison.OrdinalIgnoreCase);
+
+        if (endIdx == -1)
+        {
+            hasUnclosedCode = true;
+            return null;
+        }
+
+        string code = text.Substring(contentStart, endIdx - contentStart);
+
+        // Убираем ТОЛЬКО один разделительный перевод строки сразу после [[CODE]] и перед [[/CODE]]
+        if (code.StartsWith('\n'))
+            code = code.Substring(1);
+        if (code.EndsWith('\n'))
+            code = code.Substring(0, code.Length - 1);
+
+        // Если модель всё же обернула код в тройные кавычки Markdown, аккуратно снимаем внешнюю обёртку
+        if (code.StartsWith(TripleBacktick))
+        {
+            int firstNl = code.IndexOf('\n');
+            if (firstNl != -1 && code.EndsWith(TripleBacktick))
+            {
+                code = code.Substring(firstNl + 1, code.Length - (firstNl + 1) - TripleBacktick.Length);
+                if (code.EndsWith('\n'))
+                    code = code.Substring(0, code.Length - 1);
+            }
+        }
+
+        textWithoutCode = text.Remove(startIdx, (endIdx + CloseCodeTag.Length) - startIdx);
+        return code;
+    }
+
+    private static bool TryBuildFromJson(string jsonCandidate, string? extractedCode, JsonSerializerOptions jsonOptions, out ParsedToolCall result)
+    {
+        result = new ParsedToolCall { Success = false };
+        try
+        {
+            var node = JsonNode.Parse(jsonCandidate, documentOptions: new JsonDocumentOptions
+            {
+                AllowTrailingCommas = true,
+                CommentHandling = JsonCommentHandling.Skip
+            });
+
+            if (node is not JsonObject rootObj)
+                return false;
+
+            if (!rootObj.TryGetPropertyValue("tool", out var toolNode) || toolNode == null)
+                return false;
+
+            string? toolName = toolNode.GetValue<string>()?.Trim();
+            if (string.IsNullOrEmpty(toolName))
+                return false;
+
+            JsonObject argsObj;
+            if (rootObj.TryGetPropertyValue("args", out var argsNode) && argsNode is JsonObject existingArgs)
+            {
+                argsObj = existingArgs;
+            }
+            else
+            {
+                argsObj = new JsonObject();
+            }
+
+            if (extractedCode != null)
+            {
+                InjectCodeIntoArgs(toolName, argsObj, extractedCode);
+            }
+
+            result = new ParsedToolCall
+            {
+                ToolName = toolName,
+                ArgsJson = argsObj.ToJsonString(jsonOptions),
+                Success = true
+            };
+            return true;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    private static void InjectCodeIntoArgs(string toolName, JsonObject argsObj, string code)
+    {
+        if (toolName.Equals("WRITE_FILE", StringComparison.OrdinalIgnoreCase))
+            argsObj["content"] = code;
+        else if (toolName.Equals("EDIT_FILE", StringComparison.OrdinalIgnoreCase))
+            argsObj["newText"] = code;
+        else if (toolName.Equals("CREATE_NEW_TOOL", StringComparison.OrdinalIgnoreCase) ||
+                 toolName.Equals("RUN_PYTHON", StringComparison.OrdinalIgnoreCase))
+            argsObj["code"] = code;
+    }
+
+    private static ParsedToolCall? TryParseDsml(string text, JsonSerializerOptions jsonOptions)
+    {
+        var invokeMatch = Regex.Match(
+            text,
+            @"<[｜|]?DSML[｜|]?:?invoke\s+name=""([^""]+)""[^>]*>(.*?)</[｜|]?DSML[｜|]?:?invoke>",
+            RegexOptions.Singleline | RegexOptions.IgnoreCase
+        );
+
+        if (!invokeMatch.Success)
+            return null;
+
+        string toolName = invokeMatch.Groups[1].Value.Trim();
+        string innerBody = invokeMatch.Groups[2].Value;
+        var argsObj = new JsonObject();
+
+        var paramMatches = Regex.Matches(
+            innerBody,
+            @"<[｜|]?DSML[｜|]?:?parameter\s+name=""([^""]+)""[^>]*>(.*?)</[｜|]?DSML[｜|]?:?parameter>",
+            RegexOptions.Singleline | RegexOptions.IgnoreCase
+        );
+
+        foreach (Match pm in paramMatches)
+        {
+            string pName = pm.Groups[1].Value.Trim();
+            string pVal = pm.Groups[2].Value;
+
+            if (pName.Equals("args", StringComparison.OrdinalIgnoreCase) && pVal.TrimStart().StartsWith("{"))
+            {
+                try
+                {
+                    if (JsonNode.Parse(pVal.Trim()) is JsonObject parsedArgs)
+                    {
+                        argsObj = parsedArgs;
+                        break;
+                    }
+                }
+                catch { }
+            }
+
+            argsObj[pName] = pVal;
+        }
+
+        return new ParsedToolCall
+        {
+            ToolName = toolName,
+            ArgsJson = argsObj.ToJsonString(jsonOptions),
             Success = true
         };
     }
 
-    // 1. Вырезаем многострочный блок [[CODE]]...[[/CODE]] (браузер не съедает его как HTML-тег)
-    string? extractedCode = null;
-    const string openTag = "[[CODE]]";
-    const string closeTag = "[[/CODE]]";
-
-    int codeStart = text.IndexOf(openTag, StringComparison.OrdinalIgnoreCase);
-    if (codeStart != -1) { int jsonEndPos = text.LastIndexOf('}', codeStart); if (jsonEndPos == -1) codeStart = -1; }
-    int codeEnd = text.LastIndexOf(closeTag, StringComparison.OrdinalIgnoreCase);
-    if (codeStart != -1 && codeEnd > codeStart)
+    private static IEnumerable<string> ExtractBalancedJsonObjects(string text)
     {
-        extractedCode = text.Substring(codeStart + openTag.Length, codeEnd - (codeStart + openTag.Length)).Trim('\r', '\n');
+        int depth = 0;
+        int startIdx = -1;
+        bool inString = false;
+        bool escaped = false;
 
-        // Убираем обёртку ```csharp ... ``` внутри [[CODE]], если модель её добавила
-        if (extractedCode.StartsWith("```"))
+        for (int i = 0; i < text.Length; i++)
         {
-            int firstNewLine = extractedCode.IndexOf('\n');
-            if (firstNewLine != -1) extractedCode = extractedCode.Substring(firstNewLine + 1);
-        }
-        if (extractedCode.EndsWith("```"))
-        {
-            extractedCode = extractedCode.Substring(0, extractedCode.Length - 3).TrimEnd('\r', '\n');
-        }
+            char c = text[i];
 
-        text = text.Substring(0, codeStart).Trim();
-    }
-
-
-    // 2. Ищем все сбалансированные JSON-объекты {...} с учётом строк и экранирования
-    foreach (string rawJson in ExtractBalancedJsonObjects(text))
-    {
-        foreach (var candidate in new[] { rawJson, EscapeNewlinesInStrings(rawJson) })
-        {
-            try
+            if (escaped)
             {
-                using var doc = JsonDocument.Parse(candidate);
-                var root = doc.RootElement;
+                escaped = false;
+                continue;
+            }
 
-                if (root.TryGetProperty("tool", out var toolProp) &&
-                    root.TryGetProperty("args", out var argsProp))
+            if (c == '\\' && inString)
+            {
+                escaped = true;
+                continue;
+            }
+
+            if (c == '"')
+            {
+                inString = !inString;
+                continue;
+            }
+
+            if (inString)
+                continue;
+
+            if (c == '{')
+            {
+                if (depth == 0)
+                    startIdx = i;
+                depth++;
+            }
+            else if (c == '}' && depth > 0)
+            {
+                depth--;
+                if (depth == 0 && startIdx != -1)
                 {
-                    string? toolName = toolProp.GetString();
-                    string argsJson = argsProp.GetRawText();
-
-                    if (!string.IsNullOrEmpty(toolName))
-                    {
-                        if (extractedCode != null)
-                        {
-                            var dict = JsonSerializer.Deserialize<Dictionary<string, object>>(argsJson) ?? new();
-                            if (toolName.Equals("WRITE_FILE", StringComparison.OrdinalIgnoreCase))
-                                dict["content"] = extractedCode;
-                            else if (toolName.Equals("EDIT_FILE", StringComparison.OrdinalIgnoreCase))
-                                dict["newText"] = extractedCode;
-                            else if (toolName.Equals("CREATE_NEW_TOOL", StringComparison.OrdinalIgnoreCase))
-                                dict["code"] = extractedCode;
-
-                            argsJson = JsonSerializer.Serialize(dict);
-                        }
-
-                        return new ParsedToolCall
-                        {
-                            ToolName = toolName,
-                            ArgsJson = argsJson,
-                            Success = true
-                        };
-                    }
+                    yield return text.Substring(startIdx, i - startIdx + 1);
+                    startIdx = -1;
                 }
             }
-            catch { }
         }
     }
 
-    return new ParsedToolCall { Success = false };
-}
-
-static IEnumerable<string> ExtractBalancedJsonObjects(string text)
-{
-    int depth = 0;
-    int startIdx = -1;
-    bool inString = false;
-    bool escaped = false;
-
-    for (int i = 0; i < text.Length; i++)
+    private static string EscapeRawNewlinesInJsonStrings(string input)
     {
-        char c = text[i];
+        var sb = new StringBuilder(input.Length + 16);
+        bool inString = false;
+        bool escaped = false;
 
-        if (escaped) { escaped = false; continue; }
-        if (c == '\\' && inString) { escaped = true; continue; }
-        if (c == '"') { inString = !inString; continue; }
-        if (inString) continue;
-
-        if (c == '{')
+        foreach (char c in input)
         {
-            if (depth == 0) startIdx = i;
-            depth++;
-        }
-        else if (c == '}' && depth > 0)
-        {
-            depth--;
-            if (depth == 0 && startIdx != -1)
+            if (escaped)
             {
-                yield return text.Substring(startIdx, i - startIdx + 1);
-                startIdx = -1;
+                sb.Append(c);
+                escaped = false;
+                continue;
             }
+
+            if (c == '\\' && inString)
+            {
+                sb.Append(c);
+                escaped = true;
+                continue;
+            }
+
+            if (c == '"')
+            {
+                inString = !inString;
+                sb.Append(c);
+                continue;
+            }
+
+            if (inString && c == '\n')
+            {
+                sb.Append("\\n");
+                continue;
+            }
+
+            if (inString && c == '\r')
+                continue;
+
+            sb.Append(c);
         }
+
+        return sb.ToString();
     }
-}
-
-
-
-static string EscapeNewlinesInStrings(string input)
-{
-    var sb = new StringBuilder(input.Length);
-    bool inString = false;
-    bool escaped = false;
-
-    foreach (char c in input)
-    {
-        if (escaped) { sb.Append(c); escaped = false; continue; }
-        if (c == '\\') { sb.Append(c); escaped = true; continue; }
-        if (c == '"') { inString = !inString; sb.Append(c); continue; }
-        if (inString && c == '\n') { sb.Append("\\n"); continue; }
-        if (inString && c == '\r') continue;
-        sb.Append(c);
-    }
-    return sb.ToString();
 }
 
 record ExecuteRequest(string AiResponse);
@@ -396,4 +590,6 @@ class ParsedToolCall
     public string? ToolName { get; set; }
     public string? ArgsJson { get; set; }
     public bool Success { get; set; }
+    public bool LooksLikeToolCall { get; set; }
+    public string? ErrorReason { get; set; }
 }
