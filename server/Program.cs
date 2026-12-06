@@ -439,9 +439,10 @@ static class ToolCallParser
     {
         var invokeMatch = Regex.Match(
             text,
-            @"<[｜|]?DSML[｜|]?:?invoke\s+name=""([^""]+)""[^>]*>(.*?)</[｜|]?DSML[｜|]?:?invoke>",
+            @"<[\s｜|]*DSML[\s｜|]*:?invoke\s+name=""([^""]+)""[^>]*>(.*?)</[\s｜|]*DSML[\s｜|]*:?invoke>",
             RegexOptions.Singleline | RegexOptions.IgnoreCase
         );
+
 
         if (!invokeMatch.Success)
             return null;
@@ -452,9 +453,10 @@ static class ToolCallParser
 
         var paramMatches = Regex.Matches(
             innerBody,
-            @"<[｜|]?DSML[｜|]?:?parameter\s+name=""([^""]+)""[^>]*>(.*?)</[｜|]?DSML[｜|]?:?parameter>",
+            @"<[\s｜|]*DSML[\s｜|]*:?parameter\s+name=""([^""]+)""[^>]*>(.*?)</[\s｜|]*DSML[\s｜|]*:?parameter>",
             RegexOptions.Singleline | RegexOptions.IgnoreCase
         );
+
 
         foreach (Match pm in paramMatches)
         {

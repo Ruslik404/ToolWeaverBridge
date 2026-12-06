@@ -24,12 +24,10 @@ function getAssistantMessages() {
 }
 
 function isAiGenerating() {
-  return (
-    document.querySelector("[class*='stop']") !== null ||
-    document.querySelector("button[aria-label*='Stop']") !== null ||
-    document.querySelector("button[aria-label*='Остановить']") !== null ||
-    document.querySelector(".ds-icon-button--disabled") !== null
+  const stopBtn = document.querySelector(
+    "button[aria-label*='Stop'], button[aria-label*='Остановить'], [class*='stop-button'], [class*='stopButton']"
   );
+  return stopBtn !== null && stopBtn.offsetParent !== null;
 }
 
 function autoClickContinueIfPaused() {
@@ -67,7 +65,6 @@ function createControlPanel() {
 
     if (isBridgeActive) {
       getAssistantMessages().forEach(el => {
-        el.setAttribute("data-tw-processed", "true");
         const txt = extractCleanMessageText(el);
         if (txt) processedSignatures.add(getMessageSignature(txt));
       });
@@ -155,7 +152,6 @@ async function checkAndProcessMessage() {
   if (messages.length === 0) return;
 
   const lastMessage = messages[messages.length - 1];
-  if (lastMessage.getAttribute("data-tw-processed") === "true") return;
 
   let targetContainer = lastMessage;
   const parentTurn = lastMessage.closest("[class*='message'], [class*='assistant'], [class*='response']");
@@ -169,13 +165,11 @@ async function checkAndProcessMessage() {
   const text = extractCleanMessageText(targetContainer);
   if (!text) return;
 
-  // Если в тексте есть незакрытый [[CODE]], ждём только 1 дополнительный цикл (на случай задержки стрима), но не блокируем навечно
   if (hasIncompleteCodeBlock(text) && !lastMessage.dataset.twWaitedCode) {
     lastMessage.dataset.twWaitedCode = "true";
     scheduleCheck(1000);
     return;
   }
-
 
   await new Promise(r => setTimeout(r, 450));
   if (isAiGenerating()) return;
@@ -203,7 +197,6 @@ async function checkAndProcessMessage() {
 
     const data = await response.json();
     if (data.hasToolCall && data.systemReply) {
-      lastMessage.setAttribute("data-tw-processed", "true");
       sendReplyToChat(data.systemReply, data.attachmentName, data.attachmentContent);
     }
   } catch (err) {
@@ -218,6 +211,36 @@ function extractCleanMessageText(el) {
   clone.querySelectorAll(
     "[class*='line-number'], [class*='linenumber'], .gutter, button, [class*='copy'], [class*='header']"
   ).forEach(node => node.remove());
+
+  clone.querySelectorAll("pre").forEach(pre => {
+    const wrapper = pre.closest("[class*='code-block'], [class*='codeBlock'], [class*='code_block']");
+    if (wrapper && wrapper !== clone && !wrapper.querySelector("pre + pre")) {
+      wrapper.replaceWith(pre);
+    } else if (pre.parentElement && pre.parentElement !== clone && pre.parentElement.children.length === 2) {
+      const sibling = Array.from(pre.parentElement.children).find(ch => ch !== pre);
+      if (sibling && /copy|download|копировать|скачать/i.test(sibling.innerText || sibling.textContent || "")) {
+        sibling.remove();
+      }
+    }
+  });
+
+  clone.querySelectorAll("h1, h2, h3, h4, h5, h6").forEach(h => {
+    if (!h.closest("pre, code")) {
+      const level = parseInt(h.tagName[1], 10);
+      h.prepend(document.createTextNode("#".repeat(level) + " "));
+    }
+  });
+  clone.querySelectorAll("li").forEach(li => {
+    if (!li.closest("pre, code")) {
+      li.prepend(document.createTextNode("- "));
+    }
+  });
+  clone.querySelectorAll("strong, b").forEach(b => {
+    if (!b.closest("pre, code")) {
+      b.prepend(document.createTextNode("**"));
+      b.append(document.createTextNode("**"));
+    }
+  });
 
   const sandbox = document.createElement("div");
   sandbox.style.cssText = "position:fixed; left:-99999px; top:0; white-space:pre-wrap;";
