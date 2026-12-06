@@ -244,6 +244,21 @@ static async Task<bool> AskUserConfirmationAsync(string toolName, string args)
 
 static ParsedToolCall TryParseToolCall(string text)
 {
+    var dsmlMatch = System.Text.RegularExpressions.Regex.Match(
+        text,
+        @"invoke\s+name=""([^""]+)"".*?parameter\s+name=""args""[^>]*>(\{.*?\})<",
+        System.Text.RegularExpressions.RegexOptions.Singleline
+    );
+    if (dsmlMatch.Success)
+    {
+        return new ParsedToolCall
+        {
+            ToolName = dsmlMatch.Groups[1].Value,
+            ArgsJson = dsmlMatch.Groups[2].Value,
+            Success = true
+        };
+    }
+
     // 1. Вырезаем многострочный блок [[CODE]]...[[/CODE]] (браузер не съедает его как HTML-тег)
     string? extractedCode = null;
     const string openTag = "[[CODE]]";

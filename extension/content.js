@@ -123,21 +123,25 @@ function sendReplyToChat(replyText, attachmentName = null, attachmentContent = n
   // Диспатчим полный набор событий для React (включая IME для Qwen)
   textarea.dispatchEvent(new Event("input", { bubbles: true }));
   textarea.dispatchEvent(new Event("change", { bubbles: true }));
-  textarea.dispatchEvent(new CompositionEvent("compositionend", { bubbles: true, data: replyText }));
 
+  textarea.dispatchEvent(new CompositionEvent("compositionend", { bubbles: true, data: replyText }));
+  const humanDelay = (attached ? 2000 : 3000) + Math.floor(Math.random() * 2000);
   setTimeout(() => {
-    // 1. Для Qwen: ищем активную кнопку .send-button и кликаем по ней
     const qwenSendBtn = document.querySelector("button.send-button:not(.disabled)");
-    if (qwenSendBtn) {
-      qwenSendBtn.click();
-      return;
+
+    // DeepSeek: Enter (приоритет)
+    if (textarea && textarea.value && textarea.value.trim()) {
+      textarea.dispatchEvent(new KeyboardEvent("keydown", {
+        key: "Enter", code: "Enter", keyCode: 13, which: 13,
+        bubbles: true, cancelable: true
+      }));
     }
 
-    // 2. Для DeepSeek: отправляем через Enter
-    textarea.dispatchEvent(new KeyboardEvent("keydown", {
-      key: "Enter", code: "Enter", keyCode: 13, which: 13, bubbles: true
-    }));
-  }, attached ? 1200 : 350);
+    // Qwen: клик (fallback), но только если это точно Qwen-кнопка
+    if (qwenSendBtn && !document.querySelector(".ds-markdown")) {
+      qwenSendBtn.click();
+    }
+  }, humanDelay);
 }
 
 
