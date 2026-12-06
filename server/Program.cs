@@ -346,7 +346,7 @@ static class ToolCallParser
 
         if (endIdx == -1)
         {
-            hasUnclosedCode = true;
+            //hasUnclosedCode = true;
             return null;
         }
 

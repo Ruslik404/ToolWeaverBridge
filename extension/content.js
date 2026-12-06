@@ -169,10 +169,13 @@ async function checkAndProcessMessage() {
   const text = extractCleanMessageText(targetContainer);
   if (!text) return;
 
-  if (hasIncompleteCodeBlock(text)) {
-    scheduleCheck(800);
+  // Если в тексте есть незакрытый [[CODE]], ждём только 1 дополнительный цикл (на случай задержки стрима), но не блокируем навечно
+  if (hasIncompleteCodeBlock(text) && !lastMessage.dataset.twWaitedCode) {
+    lastMessage.dataset.twWaitedCode = "true";
+    scheduleCheck(1000);
     return;
   }
+
 
   await new Promise(r => setTimeout(r, 450));
   if (isAiGenerating()) return;
